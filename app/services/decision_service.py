@@ -33,6 +33,8 @@ from .neo4j_client.models import TableCandidate
 from .neo4j_client.vector_search import (
     fetch_anchor_columns,
     fetch_fk_relationships,
+    fetch_lineage_relationships,
+    fetch_shared_column_joins,
     search_tables_by_vector,
 )
 
@@ -380,11 +382,22 @@ async def decide(
             table_fqns.append(fqn)
 
     if table_fqns:
+        # 관계 소스 우선순위: FK → (없으면) DATA_FLOWS_TO 리니지 → (없으면) 식별자 공유컬럼.
+        # rwis 등 FK 미설정 원천 테이블에서도 온톨로지/공유컬럼으로 조인그룹을 채운다.
         async with driver.session() as sess:
-            fk_relations = await fetch_fk_relationships(sess, table_fqns=table_fqns, limit=50)
-        
-        if fk_relations:
-            join_groups_mode = "fk_graph"
+            relations = await fetch_fk_relationships(sess, table_fqns=table_fqns, limit=50)
+            if relations:
+                join_groups_mode = "fk_graph"
+            else:
+                relations = await fetch_lineage_relationships(sess, table_fqns=table_fqns, limit=50)
+                if relations:
+                    join_groups_mode = "ontology_data_flow"
+                else:
+                    relations = await fetch_shared_column_joins(sess, table_fqns=table_fqns, limit=50)
+                    if relations:
+                        join_groups_mode = "shared_column"
+
+        if relations:
             parent = {fqn_key: fqn_key for fqn_key in cand_map.keys()}
 
             def find(x):
@@ -399,24 +412,31 @@ async def decide(
                     parent[rx] = ry
 
             from ..schemas import JoinBridge, TableKey, JoinGroup
-            
+
             bridges_all = []
-            for rel in fk_relations:
+            seen_pairs: set = set()  # (from_key,to_key) 방향 중복 브리지 제거
+            for rel in relations:
                 fs = rel.get("from_schema") or ""
                 ft = rel.get("from_table") or ""
                 ts = rel.get("to_schema") or ""
                 tt = rel.get("to_table") or ""
-                
+                via = rel.get("via") or "fk"
+                conf = float(rel.get("confidence", 1.0) or 1.0)
+
                 from_fqn = f"{fs}.{ft}" if fs else ft
                 to_fqn = f"{ts}.{tt}" if ts else tt
-                
+
                 from_key = from_fqn.lower()
                 to_key = to_fqn.lower()
-                
+
                 if from_key in parent and to_key in parent:
                     union(from_key, to_key)
+                    pair = (from_key, to_key)
+                    if pair in seen_pairs:
+                        continue
+                    seen_pairs.add(pair)
                     bridges_all.append({
-                        "bridge": JoinBridge(**{"from": from_fqn, "to": to_fqn, "via": "fk", "path": [], "confidence": 1.0}),
+                        "bridge": JoinBridge(**{"from": from_fqn, "to": to_fqn, "via": via, "path": [], "confidence": conf}),
                         "from_key": from_key,
                         "to_key": to_key
                     })
@@ -438,8 +458,13 @@ async def decide(
                     group_fqn_keys.add(f"{s}.{n}" if s else n)
 
                 group_bridges = []
+                seen_undirected: set = set()  # A->B 와 B->A 무방향 중복 제거
                 for b in bridges_all:
                     if b["from_key"] in group_fqn_keys and b["to_key"] in group_fqn_keys:
+                        undirected_key = frozenset((b["from_key"], b["to_key"]))
+                        if undirected_key in seen_undirected:
+                            continue
+                        seen_undirected.add(undirected_key)
                         group_bridges.append(b["bridge"])
 
                 if not group_bridges:
@@ -454,7 +479,13 @@ async def decide(
                 cross_db = len(dbs) > 1
 
                 relations_desc = [f"{gb.from_} -> {gb.to}" for gb in group_bridges]
-                rationale = "Detected FK relationships: " + ", ".join(relations_desc)
+                _via_label = {
+                    "fk_graph": "FK",
+                    "ontology_data_flow": "data-flow(lineage)",
+                    "shared_column": "shared-column",
+                }.get(join_groups_mode, "relation")
+                rationale = f"Detected {_via_label} relationships: " + ", ".join(relations_desc)
+                _strategy = "lineage_join" if join_groups_mode == "ontology_data_flow" else "simple_join"
                 group_score = max(m.score for m in members) if members else 0.0
 
                 join_groups.append(
@@ -462,7 +493,7 @@ async def decide(
                         members=member_keys,
                         bridge_tables=[],
                         cross_db=cross_db,
-                        recommended_strategy="simple_join",
+                        recommended_strategy=_strategy,
                         bridges=group_bridges,
                         group_score=group_score,
                         score_breakdown={},
