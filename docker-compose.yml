@@ -24,6 +24,9 @@ services:
       # host.docker.internal mapping for Neo4j (7688) and PostgreSQL
       NEO4J_URI: "bolt://host.docker.internal:7688"
       SOURCE_PG_HOST: "host.docker.internal"
+      # KAIR 로컬 robo-postgres: host 포트 5434, DB hwaseong (RWIS 스키마는 소문자 rwis)
+      SOURCE_PG_PORT: "5434"
+      SOURCE_PG_DB: "hwaseong"
       API_PORT: "8098"
     extra_hosts:
       - "host.docker.internal:host-gateway"
