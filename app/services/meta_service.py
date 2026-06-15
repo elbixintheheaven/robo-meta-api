@@ -54,7 +54,7 @@ async def list_batch(driver: AsyncDriver, *, batch_date: Optional[str]) -> List[
     """
     cypher = """
     MATCH (t:Table)-[:belongsTo|HAS_TABLE]-(s:Schema)
-    OPTIONAL MATCH (ds:DataSource)-[:HAS_SCHEMA]->(s)
+    OPTIONAL MATCH (ds:DataSource)-[:HAS_SCHEMA|hasSchema]-(s)
     WHERE COALESCE(t.text_to_sql_db_exists, true) = true
     RETURN COALESCE(s.db, ds.engine, $default_db) AS db,
            s.name AS schema_name,
@@ -93,13 +93,13 @@ async def get_table(
     WHERE toLower(s.name) = toLower($schema_name)
       AND toLower(t.name) = toLower($table_name)
       AND COALESCE(t.text_to_sql_db_exists, true) = true
-    OPTIONAL MATCH (ds:DataSource)-[:HAS_SCHEMA]->(s)
+    OPTIONAL MATCH (ds:DataSource)-[:HAS_SCHEMA|hasSchema]-(s)
     WITH t, s, ds,
          COALESCE(s.db, ds.engine, $default_db) AS db_label
     WHERE $db_filter IS NULL OR toLower(db_label) = toLower($db_filter)
-    OPTIONAL MATCH (t)-[:HAS_COLUMN]->(c:Column)
+    OPTIONAL MATCH (t)-[:HAS_COLUMN|hasColumn]->(c:Column)
     WITH t, s, ds, db_label, collect(DISTINCT c) AS cols
-    OPTIONAL MATCH (t)-[:HAS_COLUMN]->(c1:Column)-[fk:fkTo]->(c2:Column)<-[:HAS_COLUMN]-(t2:Table)
+    OPTIONAL MATCH (t)-[:HAS_COLUMN|hasColumn]->(c1:Column)-[fk:fkTo]->(c2:Column)<-[:HAS_COLUMN|hasColumn]-(t2:Table)
     OPTIONAL MATCH (t2)-[:belongsTo|HAS_TABLE]-(s2:Schema)
     WITH t, s, ds, db_label, cols,
          collect(DISTINCT CASE WHEN c1 IS NULL THEN NULL ELSE {
@@ -204,10 +204,10 @@ async def get_column(
     MATCH (t:Table)-[:belongsTo|HAS_TABLE]-(s:Schema)
     WHERE toLower(s.name) = toLower($schema_name)
       AND toLower(t.name) = toLower($table_name)
-    OPTIONAL MATCH (ds:DataSource)-[:HAS_SCHEMA]->(s)
+    OPTIONAL MATCH (ds:DataSource)-[:HAS_SCHEMA|hasSchema]-(s)
     WITH t, s, ds, COALESCE(s.db, ds.engine, $default_db) AS db_label
     WHERE $db_filter IS NULL OR toLower(db_label) = toLower($db_filter)
-    MATCH (t)-[:HAS_COLUMN]->(c:Column)
+    MATCH (t)-[:HAS_COLUMN|hasColumn]->(c:Column)
     WHERE toLower(c.name) = toLower($column_name)
     OPTIONAL MATCH (c)-[:fkTo]->(c2:Column)
     RETURN c {.*} AS col, c2 IS NOT NULL AS is_fk
@@ -259,10 +259,10 @@ async def get_refs(
     MATCH (t1:Table)-[:belongsTo|HAS_TABLE]-(s1:Schema)
     WHERE toLower(s1.name) = toLower($schema_name)
       AND toLower(t1.name) = toLower($table_name)
-    OPTIONAL MATCH (ds:DataSource)-[:HAS_SCHEMA]->(s1)
+    OPTIONAL MATCH (ds:DataSource)-[:HAS_SCHEMA|hasSchema]-(s1)
     WITH t1, s1, ds, COALESCE(s1.db, ds.engine, $default_db) AS db_label
     WHERE $db_filter IS NULL OR toLower(db_label) = toLower($db_filter)
-    MATCH (t1)-[:HAS_COLUMN]->(c1:Column)-[:fkTo]->(c2:Column)<-[:HAS_COLUMN]-(t2:Table)
+    MATCH (t1)-[:HAS_COLUMN|hasColumn]->(c1:Column)-[:fkTo]->(c2:Column)<-[:HAS_COLUMN|hasColumn]-(t2:Table)
     MATCH (t2)-[:belongsTo|HAS_TABLE]-(s2:Schema)
     RETURN c1.name AS column_name,
            s2.name AS ref_schema_name,
